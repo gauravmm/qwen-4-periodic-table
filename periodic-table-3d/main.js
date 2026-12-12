@@ -306,7 +306,7 @@ function liquidGroup(el, rand) {
     group3.add(vapor);
   }
 
-  return { group: group3, fluid, clipPlane, fluidY: surfaceY, rand, phase: 'l' };
+  return { group: group3, fluid, clipPlane, fluidY: surfaceY, container: group3, rand, phase: 'l' };
 }
 
 // ---------- gas builder: cloud of drifting puffs ----------
@@ -512,12 +512,16 @@ function animate() {
 
     if (tile.isLiquid) {
       // sloshing: tilt the clip plane with two superposed waves.
-      // Clipping planes are WORLD space, so build the plane in world coords:
-      // normal tilted by the wave, passing through the surface point.
-      const { clipPlane, fluidY, fluid } = tile.liquid;
+      // Clipping planes are WORLD space. Build the plane through the surface
+      // point using the CONTAINER's matrix (not the fluid's): the fluid mesh
+      // wobbles with rotation.z, and a rotated matrix would drag the surface
+      // point up/down, flipping which side gets clipped.
+      const { clipPlane, fluidY, fluid, container } = tile.liquid;
       const tilt = Math.sin(t * 2.1 + tile.pulseOffset) * 0.16 + Math.sin(t * 3.7 + tile.pulseOffset * 2) * 0.07;
-      _normal.set(tilt, 1, Math.sin(t * 1.6 + tile.pulseOffset) * 0.06).normalize();
-      _surfacePoint.set(0, fluidY, 0).applyMatrix4(fluid.matrixWorld);
+      // three.js keeps the half-space where dot(n, p) + c > 0, so the normal
+      // must point DOWN for the fluid to pool below the surface plane.
+      _normal.set(-tilt, -1, -Math.sin(t * 1.6 + tile.pulseOffset) * 0.06).normalize();
+      _surfacePoint.set(0, fluidY, 0).applyMatrix4(container.matrixWorld);
       clipPlane.normal.copy(_normal);
       clipPlane.constant = -_normal.dot(_surfacePoint);
       fluid.rotation.z = -tilt * 0.35;
