@@ -4,6 +4,7 @@ import { RoundedBoxGeometry } from 'three/addons/RoundedBoxGeometry.js';
 import { RoomEnvironment } from 'three/addons/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/BufferGeometryUtils.js';
 import { ELEMENTS, LANTHANID_Z, ACTINID_Z } from './data.js';
+import { REACT, REAGENTS, REAGENT_SET, intensityInfo } from './reactivity.js';
 
 // ---------- constants ----------
 const SPACING = 2.6;
@@ -381,6 +382,7 @@ for (const el of ELEMENTS) {
     isLiquid: phase === 'l',
     isSynthetic: phase === 'a',
     hoverT: 0,
+    dimT: 0, // 0 = full, 1 = fully dimmed (non-reactive with selection)
     pulseOffset: rand() * Math.PI * 2,
   };
 
@@ -403,6 +405,20 @@ for (const el of ELEMENTS) {
   const label = makeLabelSprite(el);
   label.position.set(0, 0, TILE * 0.75);
   container.add(label);
+
+  // collect every material in the tile for dimming
+  const mats = [];
+  container.traverse(o => {
+    if (o.material) {
+      const list = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of list) {
+        if (mats.includes(m)) continue;
+        m.userData.baseOpacity = m.opacity;
+        mats.push(m);
+      }
+    }
+  });
+  tile.mats = mats;
 
   // invisible pick target covering the cell
   const pick = new THREE.Mesh(
@@ -436,6 +452,77 @@ function addSeriesLabel(text, y) {
 addSeriesLabel('Lanthanides', (4.6 - 8.9) * SPACING);
 addSeriesLabel('Actinides', (4.6 - 10.1) * SPACING);
 
+// ---------- reagent beakers (H2O, acids, O2, NaOH) ----------
+// One beaker per reagent, parked below the table. Clickable like elements.
+const REAGENT_BEAKER_Y = -17.5;
+const REAGENT_SPACING = 4.6;
+const reagentTiles = [];
+
+function reagentLabel(sym, name) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.textAlign = 'center';
+  g.shadowColor = 'rgba(0,0,0,0.65)';
+  g.shadowBlur = 8;
+  g.fillStyle = 'rgba(255,255,255,0.95)';
+  g.font = '700 72px system-ui, sans-serif';
+  g.fillText(sym, 128, 120);
+  g.font = '500 30px system-ui, sans-serif';
+  g.fillText(name, 128, 190);
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = 4;
+  const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
+  spr.scale.set(TILE * 1.1, TILE * 1.1, 1);
+  return spr;
+}
+
+function reagentBeaker(sym, name, idx) {
+  const rand = mulberry32(sym.length * 131 + 7);
+  const liq = liquidGroup([0, sym, name, 0, 0, 'l', '#7ab8d8', 'reagent'], rand);
+  // tint the fluid per reagent
+  const tints = { H2O: 0x7ab8d8, HCl: 0xd8e8f0, H2SO4: 0xe8e0c0, HNO3: 0xf0e8d0, aquaRegia: 0xe8a838, NaOH: 0xc8d8e8 };
+  liq.fluid.material.color.setHex(tints[sym] ?? 0x7ab8d8);
+  const container = new THREE.Group();
+  const x = (idx - (REAGENTS.length - 1) / 2) * REAGENT_SPACING;
+  container.position.set(x, REAGENT_BEAKER_Y, 0);
+  container.add(liq.group);
+  const label = reagentLabel(sym, name);
+  label.position.set(0, 0, TILE * 0.75);
+  container.add(label);
+  const pick = new THREE.Mesh(
+    new THREE.BoxGeometry(TILE * 1.05, TILE * 1.05, TILE * 1.1),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  container.add(pick);
+  const tile = {
+    el: [0, sym, name, 0, 0, 'l', '#7ab8d8', 'reagent'],
+    container, pos: container.position, phase: 'l', form: 'reagent',
+    isGas: false, isLiquid: true, isSynthetic: false, isReagent: true,
+    hoverT: 0, dimT: 0, pulseOffset: rand() * Math.PI * 2,
+    liquid: liq,
+  };
+  const mats = [];
+  container.traverse(o => {
+    if (o.material) {
+      const list = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of list) {
+        if (mats.includes(m)) continue;
+        m.userData.baseOpacity = m.opacity;
+        mats.push(m);
+      }
+    }
+  });
+  tile.mats = mats;
+  pick.userData.tile = tile;
+  pickMeshes.push(pick);
+  reagentTiles.push(tile);
+  scene.add(container);
+  return tile;
+}
+
+REAGENTS.forEach(([sym, name], idx) => reagentBeaker(sym, name, idx));
+
 // ---------- interaction ----------
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
@@ -443,6 +530,51 @@ let hovered = null;
 let selected = null;
 const focusTarget = new THREE.Vector3(0, 0, 0);
 let focusing = false;
+
+// ---------- reaction beams ----------
+const beamGroup = new THREE.Group();
+scene.add(beamGroup);
+const beams = []; // { line, tile, intensity, phase }
+
+function buildBeams(tile) {
+  clearBeams();
+  const sym = tile.el[1];
+  const react = REACT.get(sym);
+  if (!react) return;
+  const from = tile.container.position;
+  for (const [other, intensity] of react) {
+    const otherTile = tiles.find(t => t.el[1] === other) || reagentTiles.find(t => t.el[1] === other);
+    if (!otherTile) continue;
+    const info = intensityInfo(intensity);
+    if (!info) continue;
+    const to = otherTile.container.position;
+    // stop the beam at the target's surface, not its center: pull the end
+    // point back toward the source by ~0.9 tile units
+    const dir = new THREE.Vector3().subVectors(to, from);
+    const len = dir.length();
+    dir.normalize();
+    const end = to.clone().addScaledVector(dir, -0.9);
+    const start = from.clone().addScaledVector(dir, 0.9);
+    const geo = new THREE.BufferGeometry().setFromPoints([start, end]);
+    const mat = new THREE.LineBasicMaterial({
+      color: info.color, transparent: true, opacity: 0.3 + intensity * 0.18,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    const line = new THREE.Line(geo, mat);
+    line.userData = { intensity, phase: Math.random() * Math.PI * 2, baseOpacity: mat.opacity };
+    beamGroup.add(line);
+    beams.push({ line, tile: otherTile, intensity });
+  }
+}
+
+function clearBeams() {
+  for (const b of beams) {
+    beamGroup.remove(b.line);
+    b.line.geometry.dispose();
+    b.line.material.dispose();
+  }
+  beams.length = 0;
+}
 
 const card = document.getElementById('card');
 
@@ -475,13 +607,54 @@ renderer.domElement.addEventListener('click', ev => {
   card.querySelector('.sym').style.color = hex;
   card.querySelector('.name').textContent = name;
   const phaseName = { s: 'Solid', l: 'Liquid', g: 'Gas', n: 'Noble gas', a: 'Radioactive / synthetic' }[phase];
-  card.querySelector('.meta').textContent = `No. ${z} · period ${period} · ${phaseName}`;
+  card.querySelector('.meta').textContent = REAGENT_SET.has(sym)
+    ? 'Reagent'
+    : `No. ${z} · period ${period} · ${phaseName}`;
   card.querySelector('.form').textContent = form;
+
+  // reactivity: dim non-reactive tiles, draw beams to reactive ones
+  const react = REACT.get(sym) || new Map();
+  for (const tile of tiles) {
+    tile.dimTarget = react.has(tile.el[1]) ? 0 : 1;
+  }
+  for (const rt of reagentTiles) {
+    rt.dimTarget = react.has(rt.el[1]) ? 0 : 1;
+  }
+  buildBeams(t);
+  showReactivityList(t);
 });
+
+function showReactivityList(tile) {
+  const sym = tile.el[1];
+  const react = REACT.get(sym) || new Map();
+  const entries = [...react.entries()]
+    .filter(([, v]) => v > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8);
+  const list = document.getElementById('react-list');
+  list.innerHTML = '';
+  if (!entries.length) {
+    list.innerHTML = '<div class="rx-none">No common RTP reactions</div>';
+    return;
+  }
+  for (const [other, v] of entries) {
+    const info = intensityInfo(v);
+    const row = document.createElement('div');
+    row.className = 'rx-row';
+    row.innerHTML = `<span class="rx-dot" style="background:${info.color}"></span>` +
+      `<span class="rx-sym">${other}</span>` +
+      `<span class="rx-v">${info.label}</span>`;
+    list.appendChild(row);
+  }
+}
 
 function clearSelection() {
   selected = null;
   card.style.display = 'none';
+  document.getElementById('react-list').innerHTML = '';
+  clearBeams();
+  for (const tile of tiles) tile.dimTarget = 0;
+  for (const rt of reagentTiles) rt.dimTarget = 0;
   focusTarget.set(0, 0, 0);
   focusing = true;
 }
@@ -493,6 +666,39 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
+
+// ---------- dimming ----------
+const _dimColor = new THREE.Color(0x3a4050);
+
+function applyDim(tile) {
+  const d = tile.dimT;
+  for (const m of tile.mats) {
+    if (m.userData.baseColor === undefined) {
+      // snapshot on first use (before any dimming is applied)
+      m.userData.baseColor = m.color ? m.color.clone() : null;
+      m.userData.baseTransparent = m.transparent;
+      m.userData.baseEmissiveIntensity = m.emissiveIntensity ?? 0;
+    }
+    if (d < 0.01) {
+      // restore
+      if (m.userData.baseColor && m.color) m.color.copy(m.userData.baseColor);
+      if (m.userData.baseOpacity !== undefined) m.opacity = m.userData.baseOpacity;
+      m.transparent = m.userData.baseTransparent;
+      if (m.emissiveIntensity !== undefined) m.emissiveIntensity = m.userData.baseEmissiveIntensity;
+      continue;
+    }
+    if (m.color && m.userData.baseColor) {
+      m.color.copy(m.userData.baseColor).lerp(_dimColor, d * 0.85);
+    }
+    if (m.userData.baseOpacity !== undefined) {
+      m.opacity = m.userData.baseOpacity * (1 - d * 0.75);
+      m.transparent = true;
+    }
+    if (m.emissiveIntensity !== undefined) {
+      m.emissiveIntensity = m.userData.baseEmissiveIntensity * (1 - d);
+    }
+  }
+}
 
 // ---------- animation ----------
 window.__pt = { scene, tiles, camera, renderer, controls, THREE };
@@ -509,6 +715,11 @@ function animate() {
     const want = (tile === hovered || tile === selected) ? 1 : 0;
     tile.hoverT += (want - tile.hoverT) * 0.18;
     tile.container.scale.setScalar(1 + tile.hoverT * 0.12);
+
+    // dimming: non-reactive tiles fade toward gray/translucent
+    const dimWant = tile.dimTarget ?? 0;
+    tile.dimT += (dimWant - tile.dimT) * 0.12;
+    applyDim(tile);
 
     if (tile.isLiquid) {
       // sloshing: tilt the clip plane with two superposed waves.
@@ -554,6 +765,29 @@ function animate() {
       tile.solid.material.emissiveIntensity = 0.08 + 0.14 * (0.5 + 0.5 * Math.sin(t * 2.4 + tile.pulseOffset));
       tile.solid.rotation.y += 0.004;
     }
+  }
+
+  // reagent beakers: same slosh + dim as liquid tiles
+  for (const tile of reagentTiles) {
+    const want = (tile === hovered || tile === selected) ? 1 : 0;
+    tile.hoverT += (want - tile.hoverT) * 0.18;
+    tile.container.scale.setScalar(1 + tile.hoverT * 0.12);
+    const dimWant = tile.dimTarget ?? 0;
+    tile.dimT += (dimWant - tile.dimT) * 0.12;
+    applyDim(tile);
+    const { clipPlane, fluidY, fluid, container } = tile.liquid;
+    const tilt = Math.sin(t * 2.1 + tile.pulseOffset) * 0.16;
+    _normal.set(-tilt, -1, 0).normalize();
+    _surfacePoint.set(0, fluidY, 0).applyMatrix4(container.matrixWorld);
+    clipPlane.normal.copy(_normal);
+    clipPlane.constant = -_normal.dot(_surfacePoint);
+    fluid.rotation.z = -tilt * 0.35;
+  }
+
+  // reaction beams: pulse faster/brighter with intensity
+  for (const b of beams) {
+    const pulse = 0.5 + 0.5 * Math.sin(t * (1.5 + b.intensity * 1.6) + b.line.userData.phase);
+    b.line.material.opacity = b.line.userData.baseOpacity * (0.55 + 0.45 * pulse);
   }
 
   if (focusing) {
