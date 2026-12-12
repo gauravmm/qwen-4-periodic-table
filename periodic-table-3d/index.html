@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Periodic Table — Natural Forms · three.js</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0e14; font-family: system-ui, sans-serif; }
+  #app { width: 100%; height: 100%; display: block; }
+  #hud {
+    position: fixed; top: 14px; left: 16px; color: #cfd6e4; pointer-events: none;
+    text-shadow: 0 1px 4px #000;
+  }
+  #hud h1 { font-size: 18px; margin: 0 0 4px; font-weight: 650; letter-spacing: .3px; }
+  #hud p { font-size: 12px; margin: 0; color: #8b94a8; }
+  #legend {
+    position: fixed; bottom: 14px; left: 16px; color: #aab3c5; font-size: 12px;
+    display: flex; gap: 14px; flex-wrap: wrap; text-shadow: 0 1px 3px #000; pointer-events: none;
+  }
+  .chip { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  #card {
+    position: fixed; top: 14px; right: 16px; width: 250px; padding: 14px 16px;
+    background: rgba(16,20,30,.88); border: 1px solid #2a3346; border-radius: 10px;
+    color: #e6ebf5; font-size: 13px; display: none; backdrop-filter: blur(6px);
+  }
+  #card .sym { font-size: 30px; font-weight: 700; line-height: 1; }
+  #card .name { font-size: 15px; margin: 4px 0 2px; }
+  #card .meta { color: #8b94a8; font-size: 12px; margin-bottom: 8px; }
+  #card .form { color: #c9d2e2; line-height: 1.45; }
+  #hint { position: fixed; bottom: 14px; right: 16px; color: #667084; font-size: 11px; text-shadow: 0 1px 3px #000; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
+</script>
+</head>
+<body>
+<canvas id="app"></canvas>
+<div id="hud">
+  <h1>Periodic Table — Natural Forms</h1>
+  <p>Every element in the form it takes in nature · drag to orbit, scroll to zoom, click an element</p>
+</div>
+<div id="legend">
+  <span class="chip"><span class="dot" style="background:#c8c8d0"></span>solid metal</span>
+  <span class="chip"><span class="dot" style="background:#e6d824"></span>solid nonmetal</span>
+  <span class="chip"><span class="dot" style="background:#7a2f1a"></span>liquid</span>
+  <span class="chip"><span class="dot" style="background:rgba(200,230,255,.55)"></span>gas / vapor</span>
+  <span class="chip"><span class="dot" style="background:#8890a0"></span>synthetic / radioactive</span>
+</div>
+<div id="card">
+  <div class="sym"></div>
+  <div class="name"></div>
+  <div class="meta"></div>
+  <div class="form"></div>
+</div>
+<div id="hint">Esc — reset view</div>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
